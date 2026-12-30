@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace WebServCo\DiscogsApi;
 
+use Closure;
 use WebServCo\DiscogsApi\Exceptions\ApiException;
 use WebServCo\DiscogsApi\Interfaces\ApiInterface;
 use WebServCo\DiscogsApi\Interfaces\ThrottleInterface;
@@ -16,11 +17,20 @@ use WebServCo\Framework\Interfaces\LoggerInterface;
 
 use function is_array;
 use function json_encode;
+use function max;
+use function sleep;
 use function sprintf;
 
 final class Client implements ApiInterface
 {
+    private const int MAX_GET_RETRIES = 2;
+
     protected AuthInterface $authInterface;
+
+    /**
+     * @var (\Closure(int):int)|null
+     */
+    private ?Closure $waitAfterRateLimit = null;
 
     public function __construct(
         AuthInterface $authInterface,
@@ -38,6 +48,16 @@ final class Client implements ApiInterface
         $this->setAcceptHeader();
 
         $this->setAuthInterface($authInterface);
+    }
+
+    /**
+     * Only for background downloads. A new client never waits for a retry by default.
+     *
+     * @param (\Closure(int):int)|null $wait
+     */
+    public function enableGetRetries(?Closure $wait = null): void
+    {
+        $this->waitAfterRateLimit = $wait ?? sleep(...);
     }
 
     public function get(string $endpoint): ApiResponse
@@ -83,9 +103,7 @@ final class Client implements ApiInterface
                 throw new ApiException('Method not implemented.');
         }
         $this->httpClientInterface->setMethod($method);
-        $this->setAuthorizationHeader();
-        // \WebServCo\Framework\Http\Response
-        $response = $this->httpClientInterface->retrieve($url);
+        $response = $this->retrieve($url, $method);
 
         return $this->processResponse($endpoint, $method, $response);
     }
@@ -135,5 +153,27 @@ final class Client implements ApiInterface
     protected function setUserAgentHeader(): void
     {
         $this->httpClientInterface->setRequestHeader('User-Agent', (string) $this->setting('userAgent'));
+    }
+
+    private function retrieve(string $url, string $method): Response
+    {
+        $wait = $this->waitAfterRateLimit;
+        $retries = $method === Method::GET
+            ? self::MAX_GET_RETRIES
+            : 0;
+        while (true) {
+            $this->setAuthorizationHeader();
+            $response = $this->httpClientInterface->retrieve($url);
+            if ($response->getStatus() !== 429 || $wait === null || $retries === 0) {
+                return $response;
+            }
+
+            // Discogs can send an empty body and no Retry-After. Wait a full rate window.
+            $seconds = (int) $response->getHeaderLine('Retry-After');
+            if ($seconds > 120 || $wait(max(60, $seconds)) !== 0) {
+                return $response;
+            }
+            $retries -= 1;
+        }
     }
 }

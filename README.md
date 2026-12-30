@@ -86,7 +86,9 @@ Namespaces are relative to `WebServCo\DiscogsApi\`.
 
 ## Notes
 
-Status codes other than 200, 201 and 204 throw `Exceptions\ApiResponseException` with the message Discogs sent back.
+For background downloads, [enable bounded GET retries on HTTP 429](docs/RateLimiting.md#background-downloads). By default each request has one attempt.
+
+Final status codes other than 200, 201 and 204 throw `Exceptions\ApiResponseException` with the message Discogs sent back.
 
 With `rateLimiting` on, the client saves `X-Discogs-Ratelimit-Remaining` to a `DiscogsApiRateLimiter` file after each response. When only 1 request is left, the next call sleeps for 60 seconds. That's a file read and write on every request, so small apps may want to turn it off.
 
